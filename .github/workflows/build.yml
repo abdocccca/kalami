@@ -9,6 +9,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 350
     steps:
       - name: Free disk space
         uses: jlumbroso/free-disk-space@v1.3.1
@@ -33,12 +34,18 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Install Android SDK pieces
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install SDK packages
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+          sdkmanager --install "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+          sdkmanager --list_installed | head -30
 
       - name: Rebrand to Kalami
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
         run: |
           set -e
           sed -i 's/^APP_PACKAGE=.*/APP_PACKAGE=app.kalami.messenger/' gradle.properties
@@ -57,15 +64,26 @@ jobs:
             '  <path android:fillColor="#4A3F8C" android:pathData="M0,0h108v108L0,108z"/>' \
             '  <path android:fillColor="#FFFFFF" android:pathData="M54,26c-16,0 -29,11 -29,25c0,8 4,15 10,20l-3,11l12,-6c3,1 6,1 10,1c16,0 29,-11 29,-26c0,-14 -13,-25 -29,-25z"/>' \
             '</vector>' > TMessagesProj/src/main/res/drawable/ic_kalami.xml
+          BV=TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
+          if [ -n "${TG_API_ID:-}" ] && [ -n "${TG_API_HASH:-}" ]; then
+            sed -i -E "s/public static int APP_ID = [0-9]+;/public static int APP_ID = ${TG_API_ID};/" "$BV"
+            sed -i -E "s/public static String APP_HASH = \"[0-9a-f]+\";/public static String APP_HASH = \"${TG_API_HASH}\";/" "$BV"
+          fi
+          chmod +x gradlew
+          echo "--- package: $(grep '^APP_PACKAGE=' gradle.properties)"
+          grep -E 'APP_ID =|APP_HASH =' "$BV" | head -3 | sed -E 's/(APP_HASH = ")[^"]*/\1SET***/'
+          grep -c 'Kalami' TMessagesProj/src/main/res/values/strings.xml
 
       - name: Build APK
-        run: ./gradlew --parallel :TMessagesProj_App:assembleAfatRelease --stacktrace
+        run: ./gradlew --no-daemon --parallel :TMessagesProj_App:assembleAfatRelease --stacktrace
 
       - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -e
           APK=$(ls TMessagesProj_App/build/outputs/apk/afat/release/*.apk | head -1)
           ls -lh "$APK"
-          gh release create v1.0.0 "$APK#kalami.apk" --title "Kalami 1.0.0" --notes "First Kalami build, based on the official open-source Telegram Android client (GPL)."
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          gh release create "v1.0.0-build${{ github.run_number }}" "$APK#kalami.apk" \
+            --title "Kalami 1.0.0 (build ${{ github.run_number }})" \
+            --notes "Kalami build based on the official open-source Telegram Android client (GPL). Own app id, own branding."
